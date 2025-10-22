@@ -1,0 +1,249 @@
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog
+import json, os, datetime
+
+CARPETA_FAT = "fat_tablas"
+CARPETA_BLOQUES = "fat_bloques"
+USUARIO_ACTUAL = "admin" 
+
+os.makedirs(CARPETA_FAT, exist_ok=True)
+os.makedirs(CARPETA_BLOQUES, exist_ok=True)
+
+def guardar_json(ruta, data):
+    with open(ruta, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4)
+
+def cargar_json(ruta):
+    if not os.path.exists(ruta):
+        return None
+    with open(ruta, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def dividir_bloques(texto, tam=20):
+    return [texto[i:i+tam] for i in range(0, len(texto), tam)]
+
+def crear_bloques(nombre_base, texto):
+    bloques = dividir_bloques(texto)
+    ruta_anterior = None
+    primera_ruta = None
+    for i, bloque in enumerate(bloques):
+        ruta_bloque = os.path.join(CARPETA_BLOQUES, f"{nombre_base}_bloque{i}.json")
+        data_bloque = {
+            "datos": bloque,
+            "siguiente": None,
+            "eof": i == len(bloques) - 1
+        }
+        guardar_json(ruta_bloque, data_bloque)
+        if ruta_anterior:
+            anterior = cargar_json(ruta_anterior)
+            anterior["siguiente"] = ruta_bloque
+            guardar_json(ruta_anterior, anterior)
+        else:
+            primera_ruta = ruta_bloque
+        ruta_anterior = ruta_bloque
+    return primera_ruta
+
+def leer_bloques(ruta_inicial):
+    contenido = ""
+    ruta_actual = ruta_inicial
+    while ruta_actual:
+        bloque = cargar_json(ruta_actual)
+        if bloque is None:
+            break
+        contenido += bloque["datos"]
+        ruta_actual = bloque["siguiente"]
+    return contenido
+
+def eliminar_bloques(ruta_inicial):
+    ruta_actual = ruta_inicial
+    while ruta_actual:
+        bloque = cargar_json(ruta_actual)
+        if bloque is None:
+            break
+        siguiente = bloque["siguiente"]
+        os.remove(ruta_actual)
+        ruta_actual = siguiente
+
+def crear_archivo():
+    nombre = simpledialog.askstring("Nuevo Archivo", "Nombre del archivo:")
+    if not nombre: return
+    contenido = simpledialog.askstring("Contenido", "Escribe el contenido del archivo:")
+    if contenido is None: return
+
+    ruta_inicial = crear_bloques(nombre, contenido)
+    fat = {
+        "nombre": nombre,
+        "ruta_inicial": ruta_inicial,
+        "papelera": False,
+        "caracteres": len(contenido),
+        "fecha_creacion": str(datetime.datetime.now()),
+        "fecha_modificacion": None,
+        "fecha_eliminacion": None,
+        "owner": USUARIO_ACTUAL,
+        "permisos": {"lectura": [USUARIO_ACTUAL], "escritura": [USUARIO_ACTUAL]}
+    }
+    guardar_json(os.path.join(CARPETA_FAT, f"{nombre}.json"), fat)
+    messagebox.showinfo("Éxito", "Archivo creado correctamente.")
+    actualizar_listado()
+
+def listar_archivos(papelera=False):
+    archivos = []
+    for archivo in os.listdir(CARPETA_FAT):
+        ruta = os.path.join(CARPETA_FAT, archivo)
+        fat = cargar_json(ruta)
+        if fat and fat["papelera"] == papelera:
+            archivos.append(fat["nombre"])
+    return archivos
+
+def abrir_archivo():
+    sel = lista_archivos.get()
+    if not sel:
+        messagebox.showwarning("Atención", "Selecciona un archivo.")
+        return
+    fat = cargar_json(os.path.join(CARPETA_FAT, f"{sel}.json"))
+    if USUARIO_ACTUAL not in fat["permisos"]["lectura"]:
+        messagebox.showerror("Permiso denegado", "No tienes permiso de lectura.")
+        return
+    contenido = leer_bloques(fat["ruta_inicial"])
+    info = (
+        f"Nombre: {fat['nombre']}\n"
+        f"Owner: {fat['owner']}\n"
+        f"Creación: {fat['fecha_creacion']}\n"
+        f"Modificación: {fat['fecha_modificacion']}\n"
+        f"Caracteres: {fat['caracteres']}\n\n"
+        f"Contenido:\n{contenido}"
+    )
+    messagebox.showinfo("Archivo", info)
+
+def modificar_archivo():
+    sel = lista_archivos.get()
+    if not sel:
+        messagebox.showwarning("Atención", "Selecciona un archivo.")
+        return
+    fat_ruta = os.path.join(CARPETA_FAT, f"{sel}.json")
+    fat = cargar_json(fat_ruta)
+    if USUARIO_ACTUAL not in fat["permisos"]["escritura"]:
+        messagebox.showerror("Permiso denegado", "No tienes permiso de escritura.")
+        return
+    contenido_actual = leer_bloques(fat["ruta_inicial"])
+    nuevo = simpledialog.askstring("Modificar", f"Contenido actual:\n{contenido_actual}\n\nNuevo contenido:")
+    if nuevo is None: return
+
+    eliminar_bloques(fat["ruta_inicial"])
+    nueva_ruta = crear_bloques(sel, nuevo)
+    fat["ruta_inicial"] = nueva_ruta
+    fat["caracteres"] = len(nuevo)
+    fat["fecha_modificacion"] = str(datetime.datetime.now())
+    guardar_json(fat_ruta, fat)
+    messagebox.showinfo("Éxito", "Archivo modificado correctamente.")
+
+def eliminar_archivo():
+    sel = lista_archivos.get()
+    if not sel:
+        messagebox.showwarning("Atención", "Selecciona un archivo.")
+        return
+    fat_ruta = os.path.join(CARPETA_FAT, f"{sel}.json")
+    fat = cargar_json(fat_ruta)
+    fat["papelera"] = True
+    fat["fecha_eliminacion"] = str(datetime.datetime.now())
+    guardar_json(fat_ruta, fat)
+    messagebox.showinfo("Éxito", "Archivo movido a la papelera.")
+    actualizar_listado()
+    actualizar_papelera()
+
+def recuperar_archivo():
+    sel = lista_papelera.get()
+    if not sel:
+        messagebox.showwarning("Atención", "Selecciona un archivo.")
+        return
+    fat_ruta = os.path.join(CARPETA_FAT, f"{sel}.json")
+    fat = cargar_json(fat_ruta)
+    fat["papelera"] = False
+    fat["fecha_eliminacion"] = None
+    guardar_json(fat_ruta, fat)
+    messagebox.showinfo("Éxito", "Archivo recuperado.")
+    actualizar_listado()
+    actualizar_papelera()
+
+def gestionar_permisos():
+    sel = lista_archivos.get()
+    if not sel:
+        messagebox.showwarning("Atención", "Selecciona un archivo.")
+        return
+
+    fat_ruta = os.path.join(CARPETA_FAT, f"{sel}.json")
+    fat = cargar_json(fat_ruta)
+    if USUARIO_ACTUAL != fat["owner"]:
+        messagebox.showerror("Acceso denegado", "Solo el owner puede cambiar permisos.")
+        return
+
+    ventana_perm = tk.Toplevel(ventana)
+    ventana_perm.title(f"Permisos de {sel}")
+    ventana_perm.geometry("400x350")
+    ventana_perm.config(bg="#f8f8f8")
+
+    tk.Label(ventana_perm, text=f"Archivo: {sel}", font=("Segoe UI", 12, "bold"), bg="#f8f8f8").pack(pady=10)
+    tk.Label(ventana_perm, text=f"Owner: {fat['owner']}", bg="#f8f8f8").pack(pady=5)
+
+    frame = tk.Frame(ventana_perm, bg="#f8f8f8")
+    frame.pack(pady=10)
+
+    tk.Label(frame, text="Lectura:", bg="#f8f8f8").grid(row=0, column=0, padx=10)
+    lectura_var = tk.StringVar(value=", ".join(fat["permisos"]["lectura"]))
+    entrada_lectura = tk.Entry(frame, textvariable=lectura_var, width=30)
+    entrada_lectura.grid(row=0, column=1, padx=10)
+
+    tk.Label(frame, text="Escritura:", bg="#f8f8f8").grid(row=1, column=0, padx=10)
+    escritura_var = tk.StringVar(value=", ".join(fat["permisos"]["escritura"]))
+    entrada_escritura = tk.Entry(frame, textvariable=escritura_var, width=30)
+    entrada_escritura.grid(row=1, column=1, padx=10)
+
+    def guardar_permisos():
+        fat["permisos"]["lectura"] = [u.strip() for u in lectura_var.get().split(",") if u.strip()]
+        fat["permisos"]["escritura"] = [u.strip() for u in escritura_var.get().split(",") if u.strip()]
+        guardar_json(fat_ruta, fat)
+        messagebox.showinfo("Permisos", "Permisos actualizados correctamente.")
+        ventana_perm.destroy()
+
+    tk.Button(ventana_perm, text="Guardar cambios", command=guardar_permisos).pack(pady=20)
+
+ventana = tk.Tk()
+ventana.title("Simulador del Sistema FAT")
+ventana.geometry("820x520")
+ventana.configure(bg="#f0f2f5")
+
+titulo = tk.Label(ventana, text="Simulador del Sistema de Archivos FAT", font=("Segoe UI", 16, "bold"), bg="#f0f2f5")
+titulo.pack(pady=10)
+
+frame_principal = tk.Frame(ventana, bg="#f0f2f5")
+frame_principal.pack(fill="both", expand=True, padx=20, pady=10)
+
+frame_izq = tk.LabelFrame(frame_principal, text="Archivos Activos", bg="#f0f2f5", font=("Segoe UI", 10, "bold"))
+frame_izq.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+
+lista_archivos = ttk.Combobox(frame_izq, state="readonly")
+lista_archivos.pack(fill="x", padx=10, pady=10)
+
+tk.Button(frame_izq, text="Crear", command=crear_archivo).pack(padx=10, pady=5, fill="x")
+tk.Button(frame_izq, text="Abrir", command=abrir_archivo).pack(padx=10, pady=5, fill="x")
+tk.Button(frame_izq, text="Modificar", command=modificar_archivo).pack(padx=10, pady=5, fill="x")
+tk.Button(frame_izq, text="Permisos", command=gestionar_permisos).pack(padx=10, pady=5, fill="x")
+tk.Button(frame_izq, text="Eliminar", command=eliminar_archivo).pack(padx=10, pady=5, fill="x")
+
+frame_der = tk.LabelFrame(frame_principal, text="Papelera de Reciclaje", bg="#f0f2f5", font=("Segoe UI", 10, "bold"))
+frame_der.pack(side="right", fill="both", expand=True, padx=10, pady=10)
+
+lista_papelera = ttk.Combobox(frame_der, state="readonly")
+lista_papelera.pack(fill="x", padx=10, pady=10)
+tk.Button(frame_der, text="Recuperar", command=recuperar_archivo).pack(padx=10, pady=5, fill="x")
+
+def actualizar_listado():
+    lista_archivos["values"] = listar_archivos(False)
+
+def actualizar_papelera():
+    lista_papelera["values"] = listar_archivos(True)
+
+actualizar_listado()
+actualizar_papelera()
+
+ventana.mainloop()
